@@ -278,6 +278,7 @@ pub struct YearComparisonPoint {
 pub struct NecessarySplit {
     pub necessary: f64,
     pub discretionary: f64,
+    pub unknown: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,6 +288,7 @@ pub struct Analytics {
     pub categories: Vec<CategoryBreakdownItem>,
     pub year_comparison: Vec<YearComparisonPoint>,
     pub necessary_split: NecessarySplit,
+    pub invalid_date_count: usize,
     pub years: Vec<i32>,
 }
 

@@ -105,6 +105,9 @@ export function DashboardPage() {
         </p>
       </div>
 
+      {data.invalid_date_count > 0 && (
+        <p role="status">{t("analytics.invalidDates", { count: data.invalid_date_count })}</p>
+      )}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <KPICard
           title={t("dashboard.totalBalance")}
