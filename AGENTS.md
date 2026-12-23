@@ -19,6 +19,22 @@ Build features for Expense Tracker with a small, reliable context footprint. Pre
 - Do not edit config files unless the task explicitly requires it.
 - Keep generated/build folders and private data out of context: `node_modules`, `dist`, `src-tauri/target`, `src-tauri/gen`, workbook exports.
 
+## Pull request size
+For Expense Tracker, use this project policy instead of a fixed 400-line split.
+Count authored additions plus deletions against the PR base, including tests and
+documentation. Report generated lockfile churn separately; still review and
+verify the complete change.
+
+| Authored lines | Decision |
+| --- | --- |
+| Up to 400 | Preferred. Keep one coherent change with its tests. |
+| 401–800 | Allowed when the change is cohesive and independently verifiable. |
+| 801–1,200 | Assess a split. Explain the decision and verification boundaries in the PR. |
+| Over 1,200 | Split unless an exceptional reason and review plan are documented. |
+
+Never compress code or drop tests to meet a threshold. These are delivery
+guidelines, not a change to native review triggers, consent or security gates.
+
 ## Context Budget
 - Always read this file plus `.codex/context-map.md`.
 - For a feature, create or update one active spec from `.codex/specs/feature-spec-template.md`.
