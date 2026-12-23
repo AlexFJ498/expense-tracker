@@ -198,14 +198,15 @@ function BackupsPanel() {
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const loadBackups = async () => {
     setLoading(true);
     try {
       const list = await api.listBackups();
       setBackups(list);
-    } catch {
-      setBackups([]);
+    } catch (error) {
+      setBackupError(String(error));
     } finally {
       setLoading(false);
     }
@@ -217,12 +218,12 @@ function BackupsPanel() {
 
   const handleRestore = async (filename: string) => {
     setRestoring(filename);
+    setBackupError(null);
     try {
       await api.restoreBackup(filename);
-      setBackups((prev) => prev.filter((b) => b.filename !== filename));
-      setTimeout(() => window.location.reload(), 300);
-    } catch {
-      // error handled silently
+      window.location.reload();
+    } catch (error) {
+      setBackupError(String(error));
     } finally {
       setRestoring(null);
     }
@@ -230,11 +231,12 @@ function BackupsPanel() {
 
   const handleBackupNow = async () => {
     setLoading(true);
+    setBackupError(null);
     try {
       await api.backupWorkbook();
       await loadBackups();
-    } catch {
-      // error handled silently
+    } catch (error) {
+      setBackupError(String(error));
     } finally {
       setLoading(false);
     }
@@ -254,7 +256,8 @@ function BackupsPanel() {
         <HardDrive className="h-4 w-4 mr-1.5" />
         {t("settings.backupNow")}
       </Button>
-      {backups.length === 0 && !loading && (
+      {backupError && <p role="alert" className="text-sm text-destructive">{backupError}</p>}
+      {backups.length === 0 && !loading && !backupError && (
         <p className="text-xs text-muted-foreground">{t("settings.noBackups")}</p>
       )}
       {backups.length > 0 && (

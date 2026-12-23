@@ -571,6 +571,13 @@ impl Workbook {
         Ok(())
     }
 
+    /// Move an already validated staging file and keep its in-memory model bound to it.
+    pub(crate) fn install_at(mut self, destination: &Path) -> AppResult<Self> {
+        std::fs::rename(&self.path, destination)?;
+        self.path = destination.to_path_buf();
+        Ok(self)
+    }
+
     pub fn save_atomic(&self) -> AppResult<()> {
         let tmp = self.path.with_extension("xlsx.savetmp");
         us::writer::xlsx::write(&self.book, &tmp).map_err(|e| {

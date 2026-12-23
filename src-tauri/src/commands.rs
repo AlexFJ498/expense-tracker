@@ -11,7 +11,7 @@ use crate::models::{
 use crate::rules;
 use crate::state::AppState;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 use crate::excel::workbook::DEFAULT_CATEGORIES;
@@ -520,12 +520,33 @@ pub struct BackupInfo {
 pub fn backup_workbook(state: State<AppState>) -> AppResult<()> {
     let inner = state.lock_inner()?;
     let wb = inner.workbook.as_ref().ok_or(AppError::NoActiveWorkbook)?;
-    let src = &wb.path();
-    let backups_dir = src.parent().unwrap_or_else(|| std::path::Path::new(".")).join("backups");
-    std::fs::create_dir_all(&backups_dir)?;
-    let ts = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S").to_string();
-    let dest = backups_dir.join(format!("backup-{}.xlsx", ts));
-    std::fs::copy(src, &dest)?;
+    create_snapshot(wb.path(), "backup")
+}
+
+fn backup_directory(active: &Path) -> PathBuf {
+    active
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups")
+}
+
+fn check_directory(dir: &Path) -> AppResult<()> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(AppError::Invalid("Directorio de copias no válido".into()));
+    }
+    Ok(())
+}
+
+fn create_snapshot(active: &Path, prefix: &str) -> AppResult<()> {
+    let dir = backup_directory(active);
+    std::fs::create_dir_all(&dir)?;
+    check_directory(&dir)?;
+    let ts = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S%.9f").to_string();
+    let dest = dir.join(format!("{prefix}-{ts}.xlsx"));
+    let mut snapshot = tempfile::NamedTempFile::new_in(&dir)?;
+    std::io::copy(&mut std::fs::File::open(active)?, &mut snapshot)?;
+    snapshot.as_file().sync_all()?;
+    snapshot.persist_noclobber(dest).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -533,56 +554,150 @@ pub fn backup_workbook(state: State<AppState>) -> AppResult<()> {
 pub fn list_backups(state: State<AppState>) -> AppResult<Vec<BackupInfo>> {
     let inner = state.lock_inner()?;
     let wb = inner.workbook.as_ref().ok_or(AppError::NoActiveWorkbook)?;
-    let backups_dir = wb.path().parent().unwrap_or_else(|| std::path::Path::new(".")).join("backups");
-    if !backups_dir.exists() {
+    snapshots(wb.path())
+}
+
+fn snapshots(active: &Path) -> AppResult<Vec<BackupInfo>> {
+    let backups_dir = backup_directory(active);
+    if !backups_dir.try_exists()? {
         return Ok(vec![]);
     }
+    check_directory(&backups_dir)?;
     let mut backups = Vec::new();
     for entry in std::fs::read_dir(&backups_dir)? {
         let entry = entry?;
-        let path = entry.path();
-        if path.extension().map_or(false, |e| e == "xlsx") {
-            let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let meta = entry.metadata()?;
-            let timestamp = filename
-                .strip_prefix("backup-")
-                .or_else(|| filename.strip_prefix("pre-restore-"))
-                .and_then(|s| s.strip_suffix(".xlsx"))
-                .map(|s| s.replace('T', " "))
-                .unwrap_or_default();
-            backups.push(BackupInfo {
-                filename,
-                timestamp,
-                size: meta.len(),
-            });
+        if !entry.file_type()?.is_file() {
+            continue;
         }
+        let Ok(filename) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(stamp) = filename
+            .strip_prefix("backup-")
+            .or_else(|| filename.strip_prefix("pre-restore-"))
+            .and_then(|s| s.strip_suffix(".xlsx"))
+        else {
+            continue;
+        };
+        backups.push(BackupInfo {
+            timestamp: stamp.replace('T', " "),
+            filename,
+            size: entry.metadata()?.len(),
+        });
     }
-    // Only show actual backups, not pre-restore snapshots
-    backups.retain(|b| b.filename.starts_with("backup-"));
-    backups.sort_by(|a, b| a.filename.cmp(&b.filename));
-    backups.reverse();
+    backups.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     Ok(backups)
 }
 
 #[tauri::command]
 pub fn restore_backup(filename: String, state: State<AppState>) -> AppResult<WorkbookState> {
     let mut inner = state.lock_inner()?;
+    restore_snapshot(&mut inner, filename)?;
+    Ok(inner.config.to_workbook_state(inner.dirty))
+}
+
+fn restore_snapshot(inner: &mut crate::state::Inner, filename: String) -> AppResult<()> {
+    if inner.dirty {
+        return Err(AppError::Invalid("Guarda los cambios antes de restaurar".into()));
+    }
     let wb = inner.workbook.as_ref().ok_or(AppError::NoActiveWorkbook)?;
-    let backups_dir = wb.path().parent().unwrap_or_else(|| std::path::Path::new(".")).join("backups");
-    let backup_path = backups_dir.join(&filename);
-    if !backup_path.exists() {
+    let active = wb.path();
+    if !active.symlink_metadata()?.is_file()
+        || !snapshots(active)?.iter().any(|b| b.filename == filename)
+    {
         return Err(AppError::Invalid("Backup no encontrado".into()));
     }
-    let ts = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S").to_string();
-    let pre_restore = backups_dir.join(format!("pre-restore-{}.xlsx", ts));
-    let src_path = wb.path();
-    std::fs::copy(src_path, &pre_restore)?;
-    std::fs::copy(&backup_path, src_path)?;
-    let _ = std::fs::remove_file(&backup_path);
-    let _ = wb;
-    inner.open_from_config()?;
-    inner.dirty = false;
-    Ok(inner.config.to_workbook_state(inner.dirty))
+    // Opening a workbook can sanitize it in place. Never open the snapshot itself.
+    let parent = active.parent().unwrap_or_else(|| Path::new("."));
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged = staging.path().join("candidate.xlsx");
+    std::fs::copy(backup_directory(active).join(filename), &staged)?;
+    let candidate = Workbook::open(&staged)?;
+    create_snapshot(active, "pre-restore")?;
+    inner.workbook = Some(candidate.install_at(active)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use crate::state::Inner;
+    use std::fs;
+
+    const BACKUP: &str = "backup-2026-01-02T03-04-05.xlsx";
+
+    fn fixture() -> (tempfile::TempDir, Inner) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("backups")).unwrap();
+        let workbook = Workbook::create(&dir.path().join("active.xlsx")).unwrap();
+        let inner = Inner {
+            workbook: Some(workbook),
+            config: Default::default(),
+            dirty: false,
+        };
+        (dir, inner)
+    }
+
+    #[test]
+    fn corrupt_restore_keeps_both_files_and_live_workbook() {
+        let (dir, mut inner) = fixture();
+        let active = dir.path().join("active.xlsx");
+        let before = fs::read(&active).unwrap();
+        let backup = dir.path().join("backups").join(BACKUP);
+        fs::write(&backup, b"not a workbook").unwrap();
+
+        let result = restore_snapshot(&mut inner, BACKUP.into());
+        assert!(fs::read(&active).unwrap() == before, "active file changed");
+        assert_eq!(fs::read(backup).unwrap(), b"not a workbook");
+        assert!(result.is_err());
+        assert_eq!(inner.workbook.unwrap().path(), active);
+        assert!(!inner.dirty);
+    }
+
+    #[test]
+    fn restore_keeps_snapshot_and_rebinds_validated_workbook() {
+        let (dir, mut inner) = fixture();
+        let active = dir.path().join("active.xlsx");
+        let before = fs::read(&active).unwrap();
+        let backups = dir.path().join("backups");
+        let backup = backups.join(BACKUP);
+        let mut candidate = Workbook::create(&backup).unwrap();
+        candidate.create_category("TEST").unwrap();
+        candidate.save_atomic().unwrap();
+        let selected = fs::read(&backup).unwrap();
+
+        restore_snapshot(&mut inner, BACKUP.into()).unwrap();
+        assert!(fs::read(&backup).unwrap() == selected);
+        let current = inner.workbook.as_ref().unwrap();
+        assert_eq!(current.path(), active);
+        assert_eq!(
+            current.list_categories().unwrap().len(),
+            candidate.list_categories().unwrap().len()
+        );
+        assert!(fs::read(&active).unwrap() == selected);
+        let entries = snapshots(&active).unwrap();
+        assert_eq!(entries.len(), 2);
+        let previous = entries.iter()
+            .find(|b| b.filename.starts_with("pre-restore-"))
+            .unwrap();
+        assert!(fs::read(backups.join(&previous.filename)).unwrap() == before);
+        restore_snapshot(&mut inner, previous.filename.clone()).unwrap();
+        assert!(fs::read(&active).unwrap() == before);
+        assert_eq!(snapshots(&active).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn restore_rejects_dirty_state_and_traversal() {
+        let (dir, mut inner) = fixture();
+        let backup = dir.path().join("backups").join(BACKUP);
+        Workbook::create(&backup).unwrap();
+        inner.dirty = true;
+        assert!(restore_snapshot(&mut inner, BACKUP.into()).is_err());
+        assert!(inner.dirty);
+        inner.dirty = false;
+        assert!(restore_snapshot(&mut inner, format!("../backups/{BACKUP}")).is_err());
+        assert!(backup.exists());
+    }
 }
 
 
