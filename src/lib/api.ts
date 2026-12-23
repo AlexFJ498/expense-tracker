@@ -52,7 +52,7 @@ export const api = {
   deleteCategory: (name: string) => invoke<void>("delete_category", { name }),
 
   // Analytics
-  getAnalytics: (filter: MovementFilter = {}) =>
+  getAnalytics: (filter: MovementFilter & { coverage_confirmed?: boolean } = {}) =>
     invoke<Analytics>("get_analytics", { filter }),
 
   // Import Rules

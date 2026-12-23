@@ -119,6 +119,7 @@ describe("MovementsPage", () => {
       expect(screen.getByText("SALARIO")).toBeTruthy();
       expect(screen.getByText("LUNCH")).toBeTruthy();
     });
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3);
   });
 
   describe("batch delete integration", () => {
