@@ -20,10 +20,74 @@ const MESES: [&str; 12] = [
     "Diciembre",
 ];
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn report(dates: &[&str], filter: Value) -> Value {
+        let rows: Vec<Movement> = dates
+            .iter()
+            .map(|date| Movement {
+                id: "synthetic".into(),
+                row: 1,
+                date: date.to_string(),
+                category: "TEST".into(),
+                kind: MovementKind::Gasto,
+                amount: 90.0,
+                necessary: None,
+                description: String::new(),
+                total: None,
+                raw_date: None,
+                dirty: false,
+            })
+            .collect();
+        let filter = serde_json::from_value(filter).unwrap();
+        serde_json::to_value(compute(&rows, &filter)).unwrap()
+    }
+
+    #[test]
+    fn averages_require_confirmed_dates_and_count_days_without_transactions() {
+        let mut filter = json!({"date_from": "2026-04-01", "date_to": "2026-04-30"});
+        let dates = ["2026-04-15"];
+        assert!(report(&dates, filter.clone())["summary"]["avg_daily_expense"].is_null());
+        filter["coverage_confirmed"] = json!(true);
+        let result = report(&dates, filter.clone());
+        assert_eq!(result["summary"]["avg_daily_expense"], 3.0);
+        assert_eq!(result["summary"]["avg_daily_balance"], -3.0);
+        assert_eq!(result["summary"]["avg_monthly_balance"], -90.0);
+        assert_eq!(report(&[], filter)["summary"]["avg_daily_expense"], 0.0);
+    }
+
+    #[test]
+    fn search_excludes_spend_without_shortening_confirmed_period() {
+        let filter = json!({"coverage_confirmed": true, "date_from": "2026-04-01",
+            "date_to": "2026-04-30", "search": "other"});
+        let result = report(&["2026-04-15"], filter);
+        assert_eq!(result["summary"]["avg_daily_expense"], 0.0);
+    }
+
+    #[test]
+    fn selected_empty_months_count_but_partial_months_suppress_monthly_means() {
+        let mut filter = json!({"coverage_confirmed": true, "date_from": "2025-01-01",
+            "date_to": "2026-06-30", "years": [2026], "months": [4, 6]});
+        let dates = ["2026-04-15", "2026-05-01", "2025-04-12"];
+        let result = report(&dates, filter.clone());
+        assert_eq!(result["summary"]["avg_daily_expense"], 1.5);
+        assert_eq!(result["summary"]["avg_monthly_expense"], 45.0);
+        filter["date_to"] = json!("2026-06-15");
+        let partial = report(&dates, filter.clone());
+        assert_eq!(partial["summary"]["avg_daily_expense"], 2.0);
+        assert!(partial["summary"]["avg_monthly_expense"].is_null());
+        filter["date_to"] = json!("2025-12-01");
+        assert!(report(&dates, filter)["summary"]["avg_daily_expense"].is_null());
+    }
+}
+
 pub fn compute(movs: &[Movement], filter: &MovementFilter) -> Analytics {
     let filtered: Vec<&Movement> = movs.iter().filter(|m| matches_filter(m, filter)).collect();
 
-    let summary = compute_summary(&filtered);
+    let summary = compute_summary(&filtered, filter);
     let monthly = compute_monthly(&filtered);
     let categories = compute_categories(&filtered);
     let year_comparison = compute_year_comparison(&filtered);
@@ -53,10 +117,7 @@ fn matches_filter(m: &Movement, f: &MovementFilter) -> bool {
     let Ok(d) = NaiveDate::parse_from_str(&m.date, "%Y-%m-%d") else {
         return false;
     };
-    if !f.years.is_empty() && !f.years.contains(&d.year()) {
-        return false;
-    }
-    if !f.months.is_empty() && !f.months.contains(&d.month()) {
+    if !selected_month(d, f) {
         return false;
     }
     if let Some(ref from) = f.date_from {
@@ -87,21 +148,47 @@ fn matches_filter(m: &Movement, f: &MovementFilter) -> bool {
     if !f.necessary.is_empty() && !f.necessary.iter().any(|n| n == &m.necessary) {
         return false;
     }
-    true
+    f.matches_search(m)
 }
 
-fn compute_summary(movs: &[&Movement]) -> Summary {
+fn selected_month(date: NaiveDate, filter: &MovementFilter) -> bool {
+    (filter.years.is_empty() || filter.years.contains(&date.year()))
+        && (filter.months.is_empty() || filter.months.contains(&date.month()))
+}
+
+// Count selected calendar days even in months with no transactions. A partial
+// month cannot contribute its expenses to a full-month average.
+fn covered_spans(filter: &MovementFilter) -> Option<(f64, Option<f64>)> {
+    if !filter.coverage_confirmed {
+        return None;
+    }
+    let from = NaiveDate::parse_from_str(filter.date_from.as_ref()?, "%Y-%m-%d").ok()?;
+    let to = NaiveDate::parse_from_str(filter.date_to.as_ref()?, "%Y-%m-%d").ok()?;
+    let mut start = from.with_day(1)?;
+    let mut days = 0;
+    let mut months = 0;
+    let mut complete = true;
+    while start <= to {
+        let next = start.checked_add_months(chrono::Months::new(1))?;
+        if selected_month(start, filter) {
+            let end = next.pred_opt()?;
+            days += (end.min(to) - start.max(from)).num_days() + 1;
+            months += 1;
+            complete &= from <= start && end <= to;
+        }
+        start = next;
+    }
+    (days > 0).then_some((days as f64, complete.then_some(months as f64)))
+}
+
+fn compute_summary(movs: &[&Movement], filter: &MovementFilter) -> Summary {
     let mut income_total = 0.0;
     let mut expense_total = 0.0;
     let mut necessary_total = 0.0;
     let mut max_expense = 0.0;
     let mut max_expense_cat: Option<String> = None;
-    let mut dates: Vec<NaiveDate> = Vec::new();
 
     for m in movs {
-        if let Ok(d) = NaiveDate::parse_from_str(&m.date, "%Y-%m-%d") {
-            dates.push(d);
-        }
         match m.kind {
             MovementKind::Ingreso => income_total += m.amount,
             MovementKind::Gasto => {
@@ -118,37 +205,9 @@ fn compute_summary(movs: &[&Movement]) -> Summary {
     }
 
     let balance = income_total - expense_total;
-    dates.sort();
-    let day_span = match (dates.first(), dates.last()) {
-        (Some(a), Some(b)) => ((*b - *a).num_days().max(0) + 1) as f64,
-        _ => 1.0,
-    };
-    let avg_daily_expense = if dates.is_empty() {
-        0.0
-    } else {
-        expense_total / day_span
-    };
-    let avg_daily_balance = if dates.is_empty() {
-        0.0
-    } else {
-        balance / day_span
-    };
-    let month_span = {
-        let mut months: Vec<(i32, u32)> = dates.iter().map(|d| (d.year(), d.month())).collect();
-        months.sort();
-        months.dedup();
-        months.len().max(1) as f64
-    };
-    let avg_monthly_expense = if dates.is_empty() {
-        0.0
-    } else {
-        expense_total / month_span
-    };
-    let avg_monthly_balance = if dates.is_empty() {
-        0.0
-    } else {
-        balance / month_span
-    };
+    let coverage = covered_spans(filter);
+    let days = coverage.map(|(days, _)| days);
+    let months = coverage.and_then(|(_, months)| months);
     let necessary_ratio = if expense_total > 0.0 {
         necessary_total / expense_total
     } else {
@@ -160,10 +219,10 @@ fn compute_summary(movs: &[&Movement]) -> Summary {
         expense_total,
         balance,
         count: movs.len(),
-        avg_daily_expense,
-        avg_daily_balance,
-        avg_monthly_expense,
-        avg_monthly_balance,
+        avg_daily_expense: days.map(|n| expense_total / n),
+        avg_daily_balance: days.map(|n| balance / n),
+        avg_monthly_expense: months.map(|n| expense_total / n),
+        avg_monthly_balance: months.map(|n| balance / n),
         max_expense,
         max_expense_category: max_expense_cat,
         necessary_ratio,

@@ -137,6 +137,9 @@ export function DashboardPage() {
         />
       </div>
 
+      {s.avg_daily_expense === null && (
+        <p className="text-xs text-muted-foreground">{t("analytics.averagesHint")}</p>
+      )}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">

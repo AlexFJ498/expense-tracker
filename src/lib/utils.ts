@@ -17,7 +17,8 @@ export function formatEuro(value: number | null | undefined): string {
   return eurFormatter.format(value);
 }
 
-export function formatEuroSigned(value: number): string {
+export function formatEuroSigned(value: number | null): string {
+  if (value === null) return "—";
   const formatted = formatEuro(Math.abs(value));
   if (value === 0) return formatted;
   return value > 0 ? `+${formatted}` : `−${formatted}`;

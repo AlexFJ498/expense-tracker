@@ -158,30 +158,11 @@ export function MovementsPage() {
   const totals = useMemo(() => {
     let income = 0;
     let expense = 0;
-    const dates: number[] = [];
-    const months = new Set<string>();
     for (const m of movements) {
       if (m.kind === "ingreso") income += m.amount;
       else expense += m.amount;
-      const d = new Date(m.date);
-      const t = d.getTime();
-      if (!Number.isNaN(t)) {
-        dates.push(t);
-        months.add(`${d.getFullYear()}-${d.getMonth()}`);
-      }
     }
-    const balance = income - expense;
-    dates.sort((a, b) => a - b);
-    const daySpan = dates.length > 0
-      ? Math.max(1, (dates[dates.length - 1] - dates[0]) / 86400000 + 1)
-      : 1;
-    const monthSpan = Math.max(1, months.size);
-    return {
-      income, expense, balance,
-      avgDailyBalance: balance / daySpan,
-      avgMonthlyExpense: expense / monthSpan,
-      avgMonthlyBalance: balance / monthSpan,
-    };
+    return { income, expense, balance: income - expense };
   }, [movements]);
 
   const openCreate = () => {
@@ -276,35 +257,11 @@ export function MovementsPage() {
             </div>
           </CardContent>
         </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardTitle>{t("summary.avgDailyBalance")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className={`text-lg font-semibold num ${totals.avgDailyBalance >= 0 ? "text-success" : "text-destructive"}`}>
-              {formatEuro(totals.avgDailyBalance)}
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardTitle>{t("summary.avgMonthlyExpense")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-lg font-semibold text-destructive num">{formatEuro(totals.avgMonthlyExpense)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardTitle>{t("summary.avgMonthlyBalance")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className={`text-lg font-semibold num ${totals.avgMonthlyBalance >= 0 ? "text-success" : "text-destructive"}`}>
-              {formatEuro(totals.avgMonthlyBalance)}
-            </div>
-          </CardContent>
-        </Card>
+        {["summary.avgDailyBalance", "summary.avgMonthlyExpense", "summary.avgMonthlyBalance"].map((key) => (
+          <div key={key} className="text-sm text-muted-foreground">{t(key)}: <span>—</span></div>
+        ))}
       </div>
+      <p className="text-xs text-muted-foreground">{t("analytics.averagesHint")}</p>
 
       {viewMode === "list" ? (
         <MovementsTable

@@ -41,10 +41,10 @@ export interface Summary {
   expense_total: number;
   balance: number;
   count: number;
-  avg_daily_expense: number;
-  avg_daily_balance: number;
-  avg_monthly_expense: number;
-  avg_monthly_balance: number;
+  avg_daily_expense: number | null;
+  avg_daily_balance: number | null;
+  avg_monthly_expense: number | null;
+  avg_monthly_balance: number | null;
   max_expense: number;
   max_expense_category: string | null;
   necessary_ratio: number;

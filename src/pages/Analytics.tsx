@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useWorkbook } from "../store/workbook";
 import {
   Bar,
   BarChart,
@@ -225,6 +226,12 @@ function CategoryFilter({
 }
 
 export function AnalyticsPage() {
+  const path = useWorkbook((store) => store.state?.path);
+  return <WorkbookAnalytics key={path} />;
+}
+
+function WorkbookAnalytics() {
+  const [confirmed, setConfirmed] = useState(false);
   const [data, setData] = useState<Analytics | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [filter, setFilter] = useState<MovementFilter>(() => {
@@ -253,27 +260,25 @@ export function AnalyticsPage() {
   const [modalPieHover, setModalPieHover] = useState<number>(-1);
   const [fullChartModal, setFullChartModal] = useState<"top" | "pie" | null>(null);
 
-  const load = useCallback(async () => {
+  const bounded = filter.date_from && filter.date_to && filter.date_from <= filter.date_to;
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(null);
-    try {
-      const [a, cats] = await Promise.all([
-        api.getAnalytics(filter),
-        api.listCategories(),
-      ]);
+    Promise.all([
+      api.getAnalytics({ ...filter, coverage_confirmed: Boolean(bounded && confirmed) }),
+      api.listCategories(),
+    ]).then(([a, cats]) => {
+      if (!active) return;
       setData(a);
       setCategories(cats);
-    } catch (e) {
-      setData(null);
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [filter]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+    }).catch((e) => {
+      if (active) setError(String(e));
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [filter, bounded, confirmed]);
 
   // Initialize selected categories with all names once data loads or kind changes
   const rawPieNames = data?.categories
@@ -378,16 +383,28 @@ export function AnalyticsPage() {
         )}
       </div>
 
-      <FiltersBar filter={filter} onChange={setFilter} categories={categories} years={data.years} />
+      <FiltersBar filter={filter} categories={categories} years={data.years} onChange={(next) => {
+        setConfirmed(false);
+        setFilter(next);
+      }} />
+      <div className="text-sm text-muted-foreground">
+        {bounded ? (
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+            {t("analytics.confirmRange")}
+          </label>
+        ) : t("analytics.selectRange")}
+        {confirmed && s.avg_monthly_expense === null && <p>{t("analytics.monthsHint")}</p>}
+      </div>
 
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-4">
         <KPI title={t("analytics.balance")} value={formatEuroSigned(s.balance)} icon={Wallet} tone={s.balance >= 0 ? "positive" : "negative"} footnote={`${s.count} ${t("analytics.movements")}`} />
         <KPI title={t("analytics.income")} value={formatEuro(s.income_total)} icon={TrendingUp} tone="positive" />
         <KPI title={t("analytics.expense")} value={formatEuro(s.expense_total)} icon={TrendingDown} tone="negative" footnote={s.max_expense_category ? `${t("analytics.highest")} ${formatEuro(s.max_expense)} (${s.max_expense_category})` : undefined} />
         <KPI title={t("analytics.avgDailyExpense")} value={formatEuro(s.avg_daily_expense)} icon={Calendar} footnote={`${t("analytics.necessary")}: ${(s.necessary_ratio * 100).toFixed(0)}%`} />
-        <KPI title={t("analytics.avgDailyBalance")} value={formatEuroSigned(s.avg_daily_balance)} icon={Activity} tone={s.avg_daily_balance >= 0 ? "positive" : "negative"} />
+        <KPI title={t("analytics.avgDailyBalance")} value={formatEuroSigned(s.avg_daily_balance)} icon={Activity} tone={s.avg_daily_balance === null ? "default" : s.avg_daily_balance >= 0 ? "positive" : "negative"} />
         <KPI title={t("analytics.avgMonthlyExpense")} value={formatEuro(s.avg_monthly_expense)} icon={TrendingDown} tone="negative" />
-        <KPI title={t("analytics.avgMonthlyBalance")} value={formatEuroSigned(s.avg_monthly_balance)} icon={Activity} tone={s.avg_monthly_balance >= 0 ? "positive" : "negative"} />
+        <KPI title={t("analytics.avgMonthlyBalance")} value={formatEuroSigned(s.avg_monthly_balance)} icon={Activity} tone={s.avg_monthly_balance === null ? "default" : s.avg_monthly_balance >= 0 ? "positive" : "negative"} />
       </div>
 
       {data.monthly.length > 0 ? (

@@ -38,6 +38,19 @@ pub struct MovementFilter {
     pub necessary: Vec<Option<bool>>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
+    pub coverage_confirmed: bool,
+}
+
+impl MovementFilter {
+    pub(crate) fn matches_search(&self, movement: &Movement) -> bool {
+        let Some(query) = &self.search else {
+            return true;
+        };
+        let query = query.to_lowercase();
+        query.is_empty()
+            || movement.description.to_lowercase().contains(&query)
+            || movement.category.to_lowercase().contains(&query)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -240,10 +253,10 @@ pub struct Summary {
     pub expense_total: f64,
     pub balance: f64,
     pub count: usize,
-    pub avg_daily_expense: f64,
-    pub avg_daily_balance: f64,
-    pub avg_monthly_expense: f64,
-    pub avg_monthly_balance: f64,
+    pub avg_daily_expense: Option<f64>,
+    pub avg_daily_balance: Option<f64>,
+    pub avg_monthly_expense: Option<f64>,
+    pub avg_monthly_balance: Option<f64>,
     pub max_expense: f64,
     pub max_expense_category: Option<String>,
     pub necessary_ratio: f64,
