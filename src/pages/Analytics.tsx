@@ -348,6 +348,7 @@ export function AnalyticsPage() {
   const necessarySplitData = [
     { name: t("analytics.necessary"), value: Math.round(data.necessary_split.necessary * 100) / 100 },
     { name: t("analytics.discretionary"), value: Math.round(data.necessary_split.discretionary * 100) / 100 },
+    { name: t("analytics.unknown"), value: Math.round(data.necessary_split.unknown * 100) / 100 },
   ];
 
   const lineToggle = (key: keyof typeof visibleLines, color: string) => (
@@ -372,6 +373,9 @@ export function AnalyticsPage() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("analytics.title")}</h1>
         <p className="text-sm text-muted-foreground">{t("analytics.subtitle")}</p>
+        {data.invalid_date_count > 0 && (
+          <p role="status">{t("analytics.invalidDates", { count: data.invalid_date_count })}</p>
+        )}
       </div>
 
       <FiltersBar filter={filter} onChange={setFilter} categories={categories} years={data.years} />
@@ -628,6 +632,7 @@ export function AnalyticsPage() {
                   >
                     <Cell fill="hsl(152 70% 50%)" style={{ filter: pieActiveIndex === -1 || pieActiveIndex === 0 ? undefined : "brightness(0.7)", transition: "filter 150ms ease-out" }} />
                     <Cell fill="hsl(30 90% 60%)" style={{ filter: pieActiveIndex === -1 || pieActiveIndex === 1 ? undefined : "brightness(0.7)", transition: "filter 150ms ease-out" }} />
+                    <Cell fill="hsl(215 16% 60%)" />
                   </Pie>
                   <Tooltip contentStyle={chartTooltipStyle()} labelStyle={chartLabelStyle()} itemStyle={chartItemStyle()} formatter={(v: number) => formatEuro(v)} />
                 </PieChart>

@@ -34,6 +34,7 @@ pub fn compute(movs: &[Movement], filter: &MovementFilter) -> Analytics {
         .filter_map(|m| NaiveDate::parse_from_str(&m.date, "%Y-%m-%d").ok())
         .map(|d| d.year())
         .collect();
+    let invalid_date_count = movs.len() - years_set.len();
     years_set.sort_unstable();
     years_set.dedup();
 
@@ -43,6 +44,7 @@ pub fn compute(movs: &[Movement], filter: &MovementFilter) -> Analytics {
         categories,
         year_comparison,
         necessary_split,
+        invalid_date_count,
         years: years_set,
     }
 }
@@ -243,17 +245,55 @@ fn compute_year_comparison(movs: &[&Movement]) -> Vec<YearComparisonPoint> {
 fn compute_necessary_split(movs: &[&Movement]) -> NecessarySplit {
     let mut necessary = 0.0;
     let mut discretionary = 0.0;
+    let mut unknown = 0.0;
     for m in movs {
         if matches!(m.kind, MovementKind::Gasto) {
-            if m.necessary.unwrap_or(false) {
-                necessary += m.amount;
-            } else {
-                discretionary += m.amount;
+            match m.necessary {
+                Some(true) => necessary += m.amount,
+                Some(false) => discretionary += m.amount,
+                None => unknown += m.amount,
             }
         }
     }
     NecessarySplit {
         necessary,
         discretionary,
+        unknown,
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn report(dates: &[&str], filter: Value) -> Value {
+        let rows: Vec<Movement> = dates
+            .iter()
+            .map(|date| Movement {
+                id: "synthetic".into(),
+                row: 1,
+                date: date.to_string(),
+                category: "TEST".into(),
+                kind: MovementKind::Gasto,
+                amount: 90.0,
+                necessary: None,
+                description: String::new(),
+                total: None,
+                raw_date: None,
+                dirty: false,
+            })
+            .collect();
+        let filter = serde_json::from_value(filter).unwrap();
+        serde_json::to_value(compute(&rows, &filter)).unwrap()
+    }
+
+    #[test]
+    fn unknown_expenses_and_invalid_dates_are_explicit() {
+        let result = report(&["2026-04-15", "bad", "2026-05-01"], json!({"months": [4]}));
+        assert_eq!(result["necessary_split"]["discretionary"], 0.0);
+        assert_eq!(result["necessary_split"]["unknown"], 90.0);
+        assert_eq!(result["invalid_date_count"], 1);
+        assert_eq!(result["summary"]["count"], 1);
     }
 }

@@ -77,7 +77,8 @@ export interface Analytics {
   monthly: MonthlySeriesPoint[];
   categories: CategoryBreakdownItem[];
   year_comparison: YearComparisonPoint[];
-  necessary_split: { necessary: number; discretionary: number };
+  necessary_split: { necessary: number; discretionary: number; unknown: number };
+  invalid_date_count: number;
   years: number[];
 }
 
