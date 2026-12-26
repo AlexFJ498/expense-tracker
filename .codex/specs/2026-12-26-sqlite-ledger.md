@@ -26,3 +26,23 @@ delivery. Do not activate real storage without separate protection and recovery 
   and necessity (`None` means unclassified). Use one EUR-only unit, not mixed currencies.
 - No production call site in this phase. The ledger module and tests can be removed
   together without changing existing commands.
+- L2: Create schema v1 in one transaction on a new path only. Before opening
+  for writes, check the application ID, version and exact schema read-only.
+  Refuse unknown versions instead of guessing at upgrades.
+- Store UUIDs as blobs and cents as integers in strict tables. Enforce account
+  references on every write and commit each batch as a unit. Errors must not
+  echo paths, descriptions, account names or SQL values.
+
+## Recovery rehearsal (synthetic data only)
+
+1. Call `Store::snapshot` with a fresh path. Keep the original open if needed.
+2. Call `Store::restore` with the snapshot as read-only input and another new
+   path. Inspect the result with `Store::open`; no automatic activation occurs.
+3. Keep both prior files. Never overwrite either, even on validation failure.
+
+Both operations copy a consistent read transaction through SQLite's backup API.
+Reopen the temporary copy independently and check schema v1, integrity, foreign
+keys, typed records and exact account totals before publishing without replacement.
+A busy copy fails without a retry loop. This is a local rollback mechanism, not
+encryption, authentication, tamper detection or protection against disk loss.
+Only use trusted, isolated test directories. No user-data rollout or upgrades.

@@ -1,10 +1,18 @@
 //! Isolated EUR ledger. Booking amounts are unsigned in meaning; kind determines sign.
+pub mod store;
+
 pub use crate::models::MovementKind;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AccountId(pub Uuid);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub id: AccountId,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MovementId(pub Uuid);
