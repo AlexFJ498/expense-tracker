@@ -12,7 +12,10 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 1; // Encrypted container, independent of SQLite user_version.
+const SCHEMA_V2: i32 = 2;
+const BY_REFERENCE: &str = "CREATE INDEX by_source_reference \
+    ON movements(account_id, source_reference) WHERE source_reference IS NOT NULL";
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 const HEADER: usize = 1 + NONCE_LEN;
 const TAG: usize = 16;
@@ -72,7 +75,12 @@ impl Protection {
         db.deserialize_read_exact(MAIN_DB, &image[..], image.len(), false)?;
         configure(&db)?;
         let copy = Store { db };
-        copy.check_database()?;
+        match super::schema_version(&copy.db)? {
+            super::VERSION => super::validate_schema(&copy.db)?,
+            SCHEMA_V2 => validate_v2(&copy.db)?,
+            _ => return Err(StoreError::Unsupported),
+        }
+        copy.check_integrity()?;
         for account in copy.accounts()? {
             Totals::for_account(account.id, &copy.movements(account.id)?)
                 .map_err(|_| StoreError::Invalid)?;
@@ -102,6 +110,30 @@ impl ImageLedger {
 
     pub fn insert(&mut self, accounts: &[Account], rows: &[Movement]) -> Result<()> {
         self.store.insert(accounts, rows)
+    }
+
+    pub fn schema_version(&self) -> Result<i32> {
+        super::schema_version(&self.store.db)
+    }
+
+    /// Create a verified rollback point, then publish a separate v2 image.
+    /// On failure the original and any completed backup remain independently usable.
+    pub fn upgrade(
+        source: &Path,
+        backup: &Path,
+        destination: &Path,
+        id: Uuid,
+        key: ImageKey,
+    ) -> Result<()> {
+        let mut image = Self::open(source, id, key)?;
+        if image.schema_version()? != super::VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        image.save(backup)?;
+        let baseline = image.protection.load(backup)?;
+        migrate(&mut image.store.db)?;
+        image.compare_rows(&baseline)?;
+        image.save(destination)
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -150,6 +182,16 @@ impl ImageLedger {
     pub fn save(&mut self, destination: &Path) -> Result<()> {
         let file = self.stage(destination)?;
         let copy = self.protection.load(file.path())?;
+        if self.schema_version()? != super::schema_version(&copy.db)? {
+            return Err(StoreError::Invalid);
+        }
+        self.compare_rows(&copy)?;
+        file.persist_noclobber(destination)
+            .map_err(|_| StoreError::Create)?;
+        Ok(())
+    }
+
+    fn compare_rows(&self, copy: &Store) -> Result<()> {
         let accounts = self.accounts()?;
         if accounts != copy.accounts()? {
             return Err(StoreError::Invalid);
@@ -159,10 +201,32 @@ impl ImageLedger {
                 return Err(StoreError::Invalid);
             }
         }
-        file.persist_noclobber(destination)
-            .map_err(|_| StoreError::Create)?;
         Ok(())
     }
+}
+
+fn validate_v2(db: &Connection) -> Result<()> {
+    if super::schema_version(db)? != SCHEMA_V2 {
+        return Err(StoreError::Unsupported);
+    }
+    super::validate_declarations(
+        db,
+        &[
+            super::ACCOUNTS,
+            super::BY_ACCOUNT,
+            BY_REFERENCE,
+            super::MOVEMENTS,
+        ],
+    )
+}
+
+fn migrate(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute(BY_REFERENCE, [])?;
+    tx.pragma_update(None, "user_version", SCHEMA_V2)?;
+    validate_v2(&tx)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn configure(db: &Connection) -> Result<()> {
@@ -174,3 +238,6 @@ fn configure(db: &Connection) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod upgrade_tests;
