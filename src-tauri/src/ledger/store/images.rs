@@ -5,6 +5,7 @@ use super::{
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, MAIN_DB};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -109,7 +110,12 @@ impl ImageLedger {
     }
 
     pub fn insert(&mut self, accounts: &[Account], rows: &[Movement]) -> Result<()> {
-        self.store.insert(accounts, rows)
+        let tx = self.store.db.transaction()?;
+        Store::insert_in(&tx, accounts, rows)?;
+        check_capacity(&tx)?;
+        check_totals(&tx, rows)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn schema_version(&self) -> Result<i32> {
@@ -146,14 +152,10 @@ impl ImageLedger {
 
     fn stage(&mut self, path: &Path) -> Result<NamedTempFile> {
         let db = &mut self.store.db;
-        let pages: i64 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
-        let size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        if pages <= 0 || size <= 0 || pages.saturating_mul(size) > MAX_IMAGE as i64 {
-            return Err(StoreError::Invalid);
-        }
+        check_capacity(db)?;
         let data = db.serialize(MAIN_DB)?;
         if data.len() > MAX_IMAGE {
-            return Err(StoreError::Invalid);
+            return Err(StoreError::Capacity);
         }
         let mut nonce = [0; NONCE_LEN];
         SystemRandom::new()
@@ -205,6 +207,35 @@ impl ImageLedger {
     }
 }
 
+fn check_capacity(db: &Connection) -> Result<()> {
+    let pages: i64 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+    let size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    if pages <= 0 || size <= 0 || pages.saturating_mul(size) > MAX_IMAGE as i64 {
+        return Err(StoreError::Capacity);
+    }
+    Ok(())
+}
+
+fn check_totals(db: &Connection, rows: &[Movement]) -> Result<()> {
+    // Read each touched account once via by_account. Never net opposite kinds:
+    // a valid balance can hide overflow in one of the two totals.
+    let mut query = db.prepare("SELECT kind, cents FROM movements WHERE account_id = ?")?;
+    let accounts: HashSet<_> = rows.iter().map(|row| row.account_id).collect();
+    for id in accounts {
+        let mut entries = query.query([id.0.as_bytes()])?;
+        let (mut income, mut expenses) = (0_i64, 0_i64);
+        while let Some(row) = entries.next()? {
+            let bucket = match row.get_ref(0)?.as_str().map_err(|_| StoreError::Invalid)? {
+                "income" => &mut income,
+                "expense" => &mut expenses,
+                _ => return Err(StoreError::Invalid),
+            };
+            *bucket = bucket.checked_add(row.get(1)?).ok_or(StoreError::Invalid)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_v2(db: &Connection) -> Result<()> {
     if super::schema_version(db)? != SCHEMA_V2 {
         return Err(StoreError::Unsupported);
@@ -224,6 +255,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute(BY_REFERENCE, [])?;
     tx.pragma_update(None, "user_version", SCHEMA_V2)?;
+    check_capacity(&tx)?;
     validate_v2(&tx)?;
     tx.commit()?;
     Ok(())

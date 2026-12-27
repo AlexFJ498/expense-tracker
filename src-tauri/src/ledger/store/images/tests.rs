@@ -152,12 +152,143 @@ fn oversized_or_inconsistent_ledgers_cannot_publish() {
     let mut db = ImageLedger::new(Uuid::new_v4(), random_key()).unwrap();
     let mut row = movement(1);
     row.amount = crate::ledger::EuroCents::try_from(i64::MAX).unwrap();
-    db.insert(&[account(1)], &[row, movement(2)]).unwrap();
+    // Bypass the image insert checks to exercise independent save defenses.
+    db.store.insert(&[account(1)], &[row, movement(2)]).unwrap();
     assert!(db.save(&path).is_err());
     let mut large = ImageLedger::new(Uuid::new_v4(), random_key()).unwrap();
     let mut row = movement(1);
     row.raw_description = "A".repeat(MAX_IMAGE);
-    large.insert(&[account(1)], &[row]).unwrap();
+    large.store.insert(&[account(1)], &[row]).unwrap();
     assert!(large.save(&path).is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn capacity_rejects_an_entire_oversized_batch_and_allows_retry() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("retry");
+    let id = Uuid::new_v4();
+    let key = random_key();
+    let mut image = ImageLedger::new(id, key.clone()).unwrap();
+    image.insert(&[account(1)], &[movement(1)]).unwrap();
+    let mut large = movement(3);
+    large.account_id = account(2).id;
+    large.raw_description = "A".repeat(MAX_IMAGE);
+    assert!(matches!(
+        image.insert(&[account(2)], &[movement(2), large]),
+        Err(StoreError::Capacity)
+    ));
+    assert_eq!(image.accounts().unwrap(), [account(1)]);
+    assert_eq!(image.movements(account(1).id).unwrap(), [movement(1)]);
+    image.insert(&[account(2)], &[movement(2)]).unwrap();
+    image.save(&path).unwrap();
+    let reopened = ImageLedger::open(&path, id, key).unwrap();
+    assert_eq!(reopened.accounts().unwrap(), [account(1), account(2)]);
+    assert_eq!(
+        reopened.movements(account(1).id).unwrap(),
+        [movement(1), movement(2)]
+    );
+}
+
+#[test]
+fn capacity_checks_each_kind_and_account_across_batches_in_v2() {
+    use crate::ledger::{EuroCents, MovementKind};
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("balanced");
+    let id = Uuid::new_v4();
+    let key = random_key();
+    let mut image = ImageLedger::new(id, key.clone()).unwrap();
+    migrate(&mut image.store.db).unwrap();
+    let mut expense = movement(1);
+    expense.amount = EuroCents::try_from(i64::MAX).unwrap();
+    let mut income = movement(2);
+    income.amount = expense.amount;
+    income.kind = MovementKind::Ingreso;
+    let mut other = movement(3);
+    other.account_id = account(2).id;
+    let original = [expense, income, other];
+    image.insert(&[account(1), account(2)], &original).unwrap();
+    for kind in [MovementKind::Ingreso, MovementKind::Gasto] {
+        let mut extra = movement(4);
+        extra.kind = kind;
+        assert!(matches!(
+            image.insert(&[account(3)], &[extra]),
+            Err(StoreError::Invalid)
+        ));
+        assert_eq!(image.accounts().unwrap(), [account(1), account(2)]);
+    }
+    image.save(&path).unwrap();
+    let reopened = ImageLedger::open(&path, id, key).unwrap();
+    assert_eq!(reopened.movements(account(1).id).unwrap(), original[..2]);
+    assert_eq!(reopened.movements(account(2).id).unwrap(), original[2..]);
+}
+
+#[test]
+fn capacity_rolls_back_index_growth_before_migration_commit() {
+    let mut image = ImageLedger::new(Uuid::new_v4(), random_key()).unwrap();
+    let mut row = movement(1);
+    row.source_reference = Some("x".repeat(MAX_IMAGE / 2));
+    image.insert(&[account(1)], &[row]).unwrap();
+    assert!(matches!(
+        migrate(&mut image.store.db),
+        Err(StoreError::Capacity)
+    ));
+    image.store.check_database().unwrap();
+    assert_eq!(image.schema_version().unwrap(), 1);
+}
+
+#[test]
+#[ignore = "synthetic size and timing trial, not a performance assertion"]
+fn capacity_trial() {
+    use std::time::Instant;
+
+    fn charge(n: u128) -> Movement {
+        // A fixed odd multiplier spreads unique IDs over the UUID index.
+        let mut row = movement(n.wrapping_mul(0x9e3779b97f4a7c15_d1b54a32d192ed03));
+        row.booked_on += chrono::Duration::days((n % 3650) as i64);
+        row.source_reference = Some(format!("SYNTH-REF-{n:012}"));
+        row.raw_description = format!("Synthetic shop {:04} / debit purchase {n:06}", n % 250);
+        row
+    }
+
+    let dir = tempdir().unwrap();
+    let id = Uuid::new_v4();
+    let key = random_key();
+    let mut image = ImageLedger::new(id, key.clone()).unwrap();
+    migrate(&mut image.store.db).unwrap();
+    image.insert(&[account(1)], &[]).unwrap();
+    let mut accepted = 0;
+    for target in [10_000, 20_000, 30_000] {
+        let rows: Vec<_> = (accepted + 1..=target).map(charge).collect();
+        let start = Instant::now();
+        let result = image.insert(&[], &rows);
+        let insert = start.elapsed();
+        let refused = matches!(result, Err(StoreError::Capacity));
+        if !refused {
+            result.unwrap();
+            accepted = target;
+        }
+
+        // Even after a refusal the previous state must save and reopen.
+        let path = dir.path().join(target.to_string());
+        let start = Instant::now();
+        image.save(&path).unwrap();
+        let save = start.elapsed();
+        let bytes = fs::metadata(&path).unwrap().len();
+        let start = Instant::now();
+        let reopened = ImageLedger::open(&path, id, key.clone()).unwrap();
+        let open = start.elapsed();
+        assert_eq!(reopened.schema_version().unwrap(), 2);
+        let actual = reopened.movements(account(1).id).unwrap();
+        let mut expected: Vec<_> = (1..=accepted).map(charge).collect();
+        expected.sort_by_key(|row| (row.booked_on, row.id.0));
+        assert!(actual == expected, "reopened data mismatch at {target} rows");
+        println!(
+            "target={target} accepted={accepted} bytes={bytes} insert={insert:?} save={save:?} open={open:?}"
+        );
+        if refused {
+            break;
+        }
+    }
 }

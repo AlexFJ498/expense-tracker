@@ -38,6 +38,8 @@ pub enum StoreError {
     Unsupported,
     #[error("Invalid ledger record")]
     Invalid,
+    #[error("Encrypted ledger exceeds its storage capacity")]
+    Capacity,
     #[error("Ledger operation failed")]
     Database,
 }
@@ -136,6 +138,16 @@ impl Store {
 
     pub fn insert(&mut self, accounts: &[Account], movements: &[Movement]) -> Result<()> {
         let tx = self.db.transaction()?;
+        Self::insert_in(&tx, accounts, movements)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_in(
+        tx: &rusqlite::Transaction<'_>,
+        accounts: &[Account],
+        movements: &[Movement],
+    ) -> Result<()> {
         for account in accounts {
             tx.execute(
                 "INSERT INTO accounts (id, name) VALUES (?, ?)",
@@ -166,7 +178,6 @@ impl Store {
                 ])?;
             }
         }
-        tx.commit()?;
         Ok(())
     }
 
