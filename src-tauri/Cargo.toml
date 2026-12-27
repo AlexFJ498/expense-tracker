@@ -18,7 +18,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ring = "0.17.14"
 zeroize = "1.8.2"
-rusqlite = { version = "0.44", features = ["bundled", "backup", "chrono"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "chrono", "serialize"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
