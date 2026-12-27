@@ -1,6 +1,6 @@
 use super::super::tests::{account, movement};
 use super::*;
-use crate::ledger::recovery::LedgerKey;
+use crate::ledger::recovery::{LedgerKey, RecoverySecret};
 use std::fs;
 use tempfile::tempdir;
 
@@ -55,6 +55,49 @@ fn upgrade_preserves_duplicate_charges_and_a_standalone_recovery_image() {
     fs::remove_file(source).unwrap();
     fs::remove_file(target).unwrap();
     check_rows(&backup, id, key, 1);
+}
+
+#[test]
+fn upgrade_recovers_distinct_snapshots_after_device_loss() {
+    let id = Uuid::new_v4();
+    let archive = tempdir().unwrap();
+    let backup = archive.path().join("before");
+    let latest = archive.path().join("latest");
+    let envelope = archive.path().join("envelope");
+
+    let offline_secret = {
+        let device = tempdir().unwrap();
+        let source = device.path().join("source");
+        let target = device.path().join("upgraded");
+        let ledger_key = LedgerKey::generate().unwrap();
+        let (sealed, secret) = ledger_key.seal(id).unwrap();
+        fs::write(&envelope, sealed).unwrap();
+        let key = ImageKey::new(*ledger_key.as_bytes());
+        seed(&source, id, key.clone());
+        ImageLedger::upgrade(&source, &backup, &target, id, key.clone()).unwrap();
+        let mut v2 = ImageLedger::open(&target, id, key).unwrap();
+        v2.insert(&[], &[movement(3)]).unwrap();
+        v2.save(&latest).unwrap();
+        drop(v2);
+        device.close().unwrap();
+        secret.into_bytes()
+    };
+
+    let sealed = fs::read(envelope).unwrap();
+    let unrelated = RecoverySecret::from_bytes(key());
+    assert!(unrelated.recover(id, &sealed).is_err());
+    let recovered = RecoverySecret::from_bytes(offline_secret)
+        .recover(id, &sealed)
+        .unwrap();
+    let key = ImageKey::new(*recovered.as_bytes());
+    check_rows(&backup, id, key.clone(), 1);
+    let v2 = ImageLedger::open(&latest, id, key).unwrap();
+    assert_eq!(v2.schema_version().unwrap(), 2);
+    assert_eq!(v2.accounts().unwrap(), [account(1)]);
+    let rows = v2.movements(account(1).id).unwrap();
+    assert_eq!(rows, [movement(1), movement(2), movement(3)]);
+    let totals = Totals::for_account(account(1).id, &rows).unwrap();
+    assert_eq!(totals.balance_cents(), -303);
 }
 
 #[test]

@@ -21,3 +21,5 @@
 - Run cargo test upgrade, cargo test --locked --offline, npm test and npm run build.
 - Cover repeated charges, exact totals and IDs, independent rollback, failure
   after DDL, invalid schema/version pairs, wrong keys and occupied paths.
+- After simulated device loss, recover both images with one off-device secret.
+  Only the latest schema 2 image should contain the post-upgrade charge.
