@@ -46,6 +46,11 @@ impl LedgerKey {
         &self.0
     }
 
+    /// Transfer the owned zeroizing buffer directly to the image store.
+    pub fn into_image_key(self) -> super::store::images::ImageKey {
+        self.0
+    }
+
     /// Keep the returned secret separate from the envelope. Each fresh secret
     /// is used for exactly one seal; callers cannot supply or reuse a nonce.
     pub fn seal(&self, id: Uuid) -> Result<([u8; ENVELOPE_LEN], RecoverySecret), RecoveryError> {

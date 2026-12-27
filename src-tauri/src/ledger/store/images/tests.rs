@@ -21,6 +21,53 @@ fn assert_ciphertext(path: &Path) {
 }
 
 #[test]
+fn roundtrip_recovers_an_independent_backup_after_device_loss() {
+    use crate::ledger::recovery::{LedgerKey, RecoverySecret};
+    use crate::ledger::{EuroCents, MovementKind};
+
+    let id = Uuid::new_v4();
+    let archive = tempdir().unwrap();
+    let backup = archive.path().join("backup");
+    let envelope = archive.path().join("envelope");
+    let mut income = movement(2);
+    income.kind = MovementKind::Ingreso;
+    income.amount = EuroCents::try_from(10_000).unwrap();
+    let expected = [movement(1), income];
+
+    let offline_secret = {
+        let device = tempdir().unwrap();
+        let key = LedgerKey::generate().unwrap();
+        let (sealed, secret) = key.seal(id).unwrap();
+        fs::write(&envelope, sealed).unwrap();
+        let mut db = ImageLedger::new(id, key.into_image_key()).unwrap();
+        db.insert(&[account(1)], &expected).unwrap();
+        db.save(&device.path().join("primary")).unwrap();
+        db.save(&backup).unwrap();
+        drop(db);
+        device.close().unwrap();
+        secret.into_bytes()
+    };
+
+    assert_ciphertext(&backup);
+    let original = fs::read(&backup).unwrap();
+    let unrelated = LedgerKey::generate().unwrap();
+    assert!(ImageLedger::open(&backup, id, unrelated.into_image_key()).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), original);
+
+    let recovered = RecoverySecret::from_bytes(offline_secret)
+        .recover(id, &fs::read(envelope).unwrap())
+        .unwrap();
+    let db = ImageLedger::open(&backup, id, recovered.into_image_key()).unwrap();
+    assert_eq!(db.accounts().unwrap(), [account(1)]);
+    let rows = db.movements(account(1).id).unwrap();
+    assert_eq!(rows, expected);
+    let totals = Totals::for_account(account(1).id, &rows).unwrap();
+    assert_eq!(totals.income_cents(), 10_000);
+    assert_eq!(totals.expense_cents(), 101);
+    assert_eq!(totals.balance_cents(), 9_899);
+}
+
+#[test]
 fn primary_and_backup_reopen_independently_with_exact_typed_data() {
     let dir = tempdir().unwrap();
     let primary = dir.path().join("primary");
