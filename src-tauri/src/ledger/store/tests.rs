@@ -7,14 +7,14 @@ use std::path::Path;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-fn account(n: u128) -> Account {
+pub(super) fn account(n: u128) -> Account {
     Account {
         id: AccountId(Uuid::from_u128(n)),
         name: format!("Synthetic {n}"),
     }
 }
 
-fn movement(n: u128) -> Movement {
+pub(super) fn movement(n: u128) -> Movement {
     Movement {
         id: MovementId(Uuid::from_u128(n)),
         account_id: account(1).id,

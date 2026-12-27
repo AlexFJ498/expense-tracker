@@ -1,4 +1,6 @@
 //! Explicit, file-backed storage for the isolated EUR ledger.
+pub mod images;
+
 use super::{Account, AccountId, EuroCents, Movement, MovementId, MovementKind, Totals};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{params, Connection, OpenFlags};
@@ -114,13 +116,7 @@ impl Store {
         let file = temporary_sibling(path)?;
         {
             let mut db = connect(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let tx = db.transaction()?;
-            for sql in [ACCOUNTS, MOVEMENTS, BY_ACCOUNT] {
-                tx.execute(sql, [])?;
-            }
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-            tx.commit()?;
+            initialize(&mut db)?;
         }
         file.persist_noclobber(path).map_err(|_| StoreError::Create)?;
         Self::open(path)
@@ -215,6 +211,17 @@ impl Store {
         }
         Ok(results)
     }
+}
+
+fn initialize(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    for sql in [ACCOUNTS, MOVEMENTS, BY_ACCOUNT] {
+        tx.execute(sql, [])?;
+    }
+    tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn temporary_sibling(path: &Path) -> Result<NamedTempFile> {
