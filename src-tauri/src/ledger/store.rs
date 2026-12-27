@@ -102,6 +102,10 @@ impl Store {
 
     fn check_database(&self) -> Result<()> {
         validate_schema(&self.db)?;
+        self.check_integrity()
+    }
+
+    fn check_integrity(&self) -> Result<()> {
         let status: String = self
             .db
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -255,16 +259,26 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
 }
 
 fn validate_schema(db: &Connection) -> Result<()> {
-    let app: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-    let version: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if app != APPLICATION_ID || version != VERSION {
+    if schema_version(db)? != VERSION {
         return Err(StoreError::Unsupported);
     }
+    validate_declarations(db, &[ACCOUNTS, BY_ACCOUNT, MOVEMENTS])
+}
+
+fn schema_version(db: &Connection) -> Result<i32> {
+    let app: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    if app != APPLICATION_ID {
+        return Err(StoreError::Unsupported);
+    }
+    Ok(db.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
+fn validate_declarations(db: &Connection, declarations: &[&str]) -> Result<()> {
     let mut query = db.prepare(
         "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
     )?;
     let mut rows = query.query([])?;
-    for expected in [ACCOUNTS, BY_ACCOUNT, MOVEMENTS] {
+    for &expected in declarations {
         let row = rows.next()?.ok_or(StoreError::Unsupported)?;
         if row.get::<_, String>(0)? != expected {
             return Err(StoreError::Unsupported);
