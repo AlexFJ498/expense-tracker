@@ -1,4 +1,5 @@
 //! Isolated EUR ledger. Booking amounts are unsigned in meaning; kind determines sign.
+pub mod recovery;
 pub mod store;
 
 pub use crate::models::MovementKind;
