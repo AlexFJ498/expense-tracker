@@ -1,4 +1,5 @@
 //! Bounded encrypted images for synthetic ledgers. No file-backed SQLite handles.
+pub mod batches;
 use super::{
     initialize, temporary_sibling, Account, AccountId, Movement, Result, Store, StoreError, Totals,
 };
@@ -182,15 +183,20 @@ impl ImageLedger {
 
     /// Primary and backup use the same format, always at fresh destinations.
     pub fn save(&mut self, destination: &Path) -> Result<()> {
+        let file = self.verified_stage(destination)?;
+        file.persist_noclobber(destination)
+            .map_err(|_| StoreError::Create)?;
+        Ok(())
+    }
+
+    fn verified_stage(&mut self, destination: &Path) -> Result<NamedTempFile> {
         let file = self.stage(destination)?;
         let copy = self.protection.load(file.path())?;
         if self.schema_version()? != super::schema_version(&copy.db)? {
             return Err(StoreError::Invalid);
         }
         self.compare_rows(&copy)?;
-        file.persist_noclobber(destination)
-            .map_err(|_| StoreError::Create)?;
-        Ok(())
+        Ok(file)
     }
 
     fn compare_rows(&self, copy: &Store) -> Result<()> {
