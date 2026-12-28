@@ -76,7 +76,7 @@ fn primary_and_backup_reopen_independently_with_exact_typed_data() {
     let key = random_key();
     let mut db = ImageLedger::new(id, key.clone()).unwrap();
     db.insert(&[account(1)], &[movement(1)]).unwrap();
-    let staged = db.stage(&primary).unwrap();
+    let staged = db.stage(&primary, None).unwrap();
     assert_ciphertext(staged.path());
     assert!(!primary.exists());
     drop(staged);

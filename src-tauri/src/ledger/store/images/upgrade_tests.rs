@@ -146,7 +146,7 @@ fn upgrade_rejects_authenticated_but_inconsistent_and_future_schemas() {
             .db
             .pragma_update(None, "user_version", version)
             .unwrap();
-        let file = image.stage(&dir.path().join("invalid")).unwrap();
+        let file = image.stage(&dir.path().join("invalid"), None).unwrap();
         assert!(matches!(
             ImageLedger::open(file.path(), id, key.clone()),
             Err(StoreError::Unsupported)

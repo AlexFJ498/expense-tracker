@@ -127,3 +127,114 @@ fn failed_confirmation_preserves_base_and_occupied_destination() {
     assert_eq!(std::fs::read(target).unwrap(), b"occupied");
     assert!(f.read(&f.base).is_empty());
 }
+
+#[test]
+fn history_reopens_after_restart_and_reverses_only_once() {
+    let dir = tempdir().unwrap();
+    let id = Uuid::new_v4();
+    let key = LedgerKey::generate().unwrap().into_image_key();
+    let batch_id = {
+        let base = Generation::new(dir.path(), id, 0).unwrap();
+        let mut ledger = ImageLedger::new(id, key.clone()).unwrap();
+        ledger.insert(&[account(1)], &[movement(1)]).unwrap();
+        ledger.save(&base.path()).unwrap();
+        assert!(base.receipt(key.clone()).unwrap().is_none());
+        let plan = base
+            .preview(key.clone(), account(1).id, vec![movement(2), movement(3)])
+            .unwrap();
+        plan.confirm(key.clone(), &[Skip, KeepBoth]).unwrap().id()
+    };
+
+    let tip = Generation::new(dir.path(), id, 1).unwrap();
+    let receipt = tip.receipt(key.clone()).unwrap().unwrap();
+    assert_eq!(receipt.id(), batch_id);
+    assert_eq!(receipt.account(), account(1).id);
+    assert_eq!(receipt.counts(), (1, 1));
+    let bytes = std::fs::read(tip.path()).unwrap();
+    assert_eq!(bytes[0], 2);
+    assert!(!bytes.windows(16).any(|w| w == batch_id.as_bytes()));
+
+    let restored = receipt.reverse(key.clone()).unwrap();
+    let rows = restored.open(key.clone()).unwrap().movements(account(1).id).unwrap();
+    assert_eq!(rows, [movement(1)]);
+    assert!(restored.receipt(key.clone()).unwrap().is_none());
+    let old = tip.receipt(key.clone()).unwrap().unwrap();
+    assert!(matches!(old.reverse(key), Err(BatchError::Stale)));
+}
+
+#[test]
+fn history_rejects_moved_or_tampered_images_and_wrong_keys() {
+    let f = Fixture::new();
+    let receipt = f.plan(vec![movement(1)]).confirm(f.key.clone(), &[Import]).unwrap();
+    let slot = receipt.published();
+    let wrong = LedgerKey::generate().unwrap().into_image_key();
+    assert!(slot.receipt(wrong).is_err());
+    let moved = slot.next().unwrap();
+    std::fs::copy(slot.path(), moved.path()).unwrap();
+    assert!(moved.open(f.key.clone()).is_err());
+    assert!(moved.receipt(f.key.clone()).is_err());
+
+    let original = std::fs::read(slot.path()).unwrap();
+    for index in [0, super::super::HEADER, original.len() - 1] {
+        let mut bytes = original.clone();
+        bytes[index] ^= 3;
+        std::fs::write(slot.path(), bytes).unwrap();
+        assert!(slot.receipt(f.key.clone()).is_err());
+    }
+}
+
+#[test]
+fn history_rejects_missing_or_reencrypted_predecessor_and_stale_undo() {
+    let f = Fixture::new();
+    let first = f.plan(vec![movement(1)]).confirm(f.key.clone(), &[Import]).unwrap();
+    let tip = first.published();
+    let second = tip
+        .preview(f.key.clone(), account(1).id, vec![movement(2)])
+        .unwrap()
+        .confirm(f.key.clone(), &[KeepBoth])
+        .unwrap();
+    let stale = tip.receipt(f.key.clone()).unwrap().unwrap();
+    assert!(matches!(stale.reverse(f.key.clone()), Err(BatchError::Stale)));
+
+    let last = second.published();
+    let resumed = last.receipt(f.key.clone()).unwrap().unwrap();
+    let mut previous = tip.open(f.key.clone()).unwrap();
+    std::fs::remove_file(tip.path()).unwrap();
+    assert!(last.receipt(f.key.clone()).is_err());
+    previous.save(&tip.path()).unwrap();
+    assert!(last.receipt(f.key.clone()).is_err());
+    assert!(resumed.reverse(f.key.clone()).is_err());
+    assert!(!last.next().unwrap().path().exists());
+}
+
+#[test]
+fn history_undo_never_republishes_an_earlier_receipt() {
+    let f = Fixture::new();
+    let first = f.plan(vec![movement(1)]).confirm(f.key.clone(), &[Import]).unwrap();
+    let second = first.published()
+        .preview(f.key.clone(), account(1).id, vec![movement(2)])
+        .unwrap()
+        .confirm(f.key.clone(), &[KeepBoth])
+        .unwrap();
+    let resumed = second.published().receipt(f.key.clone()).unwrap().unwrap();
+    let restored = resumed.reverse(f.key.clone()).unwrap();
+    assert_eq!(f.read(&restored), [movement(1)]);
+    assert!(restored.receipt(f.key.clone()).unwrap().is_none());
+}
+
+#[test]
+fn history_rejects_invalid_record_fields_and_truncation() {
+    let f = Fixture::new();
+    let receipt = f.plan(vec![movement(1)]).confirm(f.key.clone(), &[Import]).unwrap();
+    let mut bytes = Vec::new();
+    receipt.record.encode(&mut bytes);
+    assert_eq!(bytes.len(), Record::LEN);
+    for len in 0..Record::LEN {
+        assert!(Record::decode(&mut &bytes[..len]).is_err());
+    }
+    for range in [0..16, 16..32, 32..40, 40..48] {
+        let mut invalid = bytes.clone();
+        invalid[range].fill(0);
+        assert!(Record::decode(&mut invalid.as_slice()).is_err());
+    }
+}
