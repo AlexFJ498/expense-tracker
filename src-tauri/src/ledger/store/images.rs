@@ -4,6 +4,7 @@ use batches::Record;
 use super::{
     initialize, temporary_sibling, Account, AccountId, Movement, Result, Store, StoreError, Totals,
 };
+use crate::ledger::reconciliation::{validate_snapshot, Snapshot};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, MAIN_DB};
@@ -18,6 +19,11 @@ use zeroize::Zeroizing;
 const VERSION: u8 = 1; // Encrypted container, independent of SQLite user_version.
 const IMPORT_VERSION: u8 = 2;
 const SCHEMA_V2: i32 = 2;
+const SCHEMA_V3: i32 = 3;
+const OPENINGS: &str = "CREATE TABLE opening_balances (
+    account_id BLOB PRIMARY KEY REFERENCES accounts(id),
+    cents INTEGER NOT NULL
+) STRICT";
 const BY_REFERENCE: &str = "CREATE INDEX by_source_reference \
     ON movements(account_id, source_reference) WHERE source_reference IS NOT NULL";
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
@@ -91,15 +97,21 @@ impl Protection {
         db.deserialize_read_exact(MAIN_DB, image, image.len(), false)?;
         configure(&db)?;
         let copy = Store { db };
-        match super::schema_version(&copy.db)? {
+        let schema = super::schema_version(&copy.db)?;
+        match schema {
             super::VERSION => super::validate_schema(&copy.db)?,
             SCHEMA_V2 => validate_v2(&copy.db)?,
+            SCHEMA_V3 => validate_v3(&copy.db)?,
             _ => return Err(StoreError::Unsupported),
         }
         copy.check_integrity()?;
         for account in copy.accounts()? {
-            Totals::for_account(account.id, &copy.movements(account.id)?)
-                .map_err(|_| StoreError::Invalid)?;
+            if schema == SCHEMA_V3 {
+                check_closes(&copy.db, account.id)?;
+            } else {
+                Totals::for_account(account.id, &copy.movements(account.id)?)
+                    .map_err(|_| StoreError::Invalid)?;
+            }
         }
         Ok((copy, record))
     }
@@ -117,6 +129,44 @@ impl ImageLedger {
         })
     }
 
+    /// Create a fresh interchange ledger. Each account carries its own signed
+    /// opening in cents; no movements or income are generated for these values.
+    pub fn with_openings(
+        id: Uuid,
+        key: ImageKey,
+        accounts: &[(Account, i64)],
+    ) -> Result<Self> {
+        let mut image = Self::new(id, key)?;
+        let tx = image.store.db.transaction()?;
+        tx.execute(BY_REFERENCE, [])?;
+        tx.execute(OPENINGS, [])?;
+        tx.pragma_update(None, "user_version", SCHEMA_V3)?;
+        for (account, cents) in accounts {
+            if account.id.0.is_nil() {
+                return Err(StoreError::Invalid);
+            }
+            Store::insert_in(&tx, std::slice::from_ref(account), &[])?;
+            tx.execute(
+                "INSERT INTO opening_balances (account_id, cents) VALUES (?, ?)",
+                rusqlite::params![account.id.0.as_bytes(), cents],
+            )?;
+        }
+        check_capacity(&tx)?;
+        validate_v3(&tx)?;
+        tx.commit()?;
+        Ok(image)
+    }
+
+    /// None means this schema predates opening balances. A missing v3 entry
+    /// is an error, never an implicit zero.
+    pub fn opening_cents(&self, account: AccountId) -> Result<Option<i64>> {
+        match self.schema_version()? {
+            super::VERSION | SCHEMA_V2 => Ok(None),
+            SCHEMA_V3 => read_opening(&self.store.db, account).map(Some),
+            _ => Err(StoreError::Unsupported),
+        }
+    }
+
     /// The caller must supply the trusted identity separately from the file.
     pub fn open(path: &Path, id: Uuid, key: ImageKey) -> Result<Self> {
         Ok(Self::open_with_record(path, id, key)?.0)
@@ -129,10 +179,20 @@ impl ImageLedger {
     }
 
     pub fn insert(&mut self, accounts: &[Account], rows: &[Movement]) -> Result<()> {
+        let has_openings = self.schema_version()? == SCHEMA_V3;
+        if has_openings && !accounts.is_empty() {
+            return Err(StoreError::Invalid);
+        }
         let tx = self.store.db.transaction()?;
         Store::insert_in(&tx, accounts, rows)?;
         check_capacity(&tx)?;
-        check_totals(&tx, rows)?;
+        if has_openings {
+            for account in rows.iter().map(|row| row.account_id).collect::<HashSet<_>>() {
+                check_closes(&tx, account)?;
+            }
+        } else {
+            check_totals(&tx, rows)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -234,6 +294,11 @@ impl ImageLedger {
             return Err(StoreError::Invalid);
         }
         for account in accounts {
+            if let Some(expected) = self.opening_cents(account.id)? {
+                if read_opening(&copy.db, account.id)? != expected {
+                    return Err(StoreError::Invalid);
+                }
+            }
             if self.movements(account.id)? != copy.movements(account.id)? {
                 return Err(StoreError::Invalid);
             }
@@ -269,6 +334,37 @@ fn check_totals(db: &Connection, rows: &[Movement]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn read_opening(db: &Connection, id: AccountId) -> Result<i64> {
+    db.query_row(
+        "SELECT cents FROM opening_balances WHERE account_id = ?",
+        [id.0.as_bytes()],
+        |row| row.get(0),
+    )
+    .map_err(|_| StoreError::Invalid)
+}
+
+fn check_closes(db: &Connection, account: AccountId) -> Result<()> {
+    validate_snapshot(Snapshot {
+        account,
+        opening_cents: read_opening(db, account)?,
+        rows: &Store::movements_in(db, account)?,
+    })
+    .map_err(|_| StoreError::Invalid)
+}
+
+fn validate_v3(db: &Connection) -> Result<()> {
+    super::validate_declarations(
+        db,
+        &[
+            super::ACCOUNTS,
+            super::BY_ACCOUNT,
+            BY_REFERENCE,
+            super::MOVEMENTS,
+            OPENINGS,
+        ],
+    )
 }
 
 fn validate_v2(db: &Connection) -> Result<()> {
@@ -308,3 +404,6 @@ mod tests;
 
 #[cfg(test)]
 mod upgrade_tests;
+
+#[cfg(test)]
+mod opening_tests;

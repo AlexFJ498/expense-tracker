@@ -140,7 +140,7 @@ fn upgrade_rejects_authenticated_but_inconsistent_and_future_schemas() {
     let id = Uuid::new_v4();
     let key = key();
     let mut image = ImageLedger::new(id, key.clone()).unwrap();
-    for version in [2, 3] {
+    for version in [2, 3, 4] {
         image
             .store
             .db
