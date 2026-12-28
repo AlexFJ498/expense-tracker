@@ -5,6 +5,8 @@ use crate::ledger::EuroCents;
 use tempfile::{tempdir, TempDir};
 use Choice::{Import, KeepBoth, Skip};
 
+mod timeline;
+
 struct Fixture {
     _dir: TempDir,
     base: Generation,

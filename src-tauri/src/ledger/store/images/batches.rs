@@ -9,10 +9,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod timeline;
+pub use timeline::{Timeline, TimelineEntry};
+
 #[derive(Debug, thiserror::Error)]
 pub enum BatchError {
     #[error("The ledger version is no longer current")]
     Stale,
+    #[error("Invalid history page")]
+    InvalidPage,
     #[error("Invalid or incomplete import decisions")]
     Review,
     #[error("No movements selected")]
@@ -52,16 +57,8 @@ impl Generation {
 
     // An empty next slot is not enough if intermediate files went missing.
     fn successor(&self) -> Result<Self> {
-        let prefix = format!("{}-", self.id);
-        for entry in self.directory.read_dir().map_err(|_| BatchError::Stale)? {
-            let name = entry.map_err(|_| BatchError::Stale)?.file_name();
-            let name = name.to_string_lossy();
-            let slot = name.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".image"));
-            if let Some(number) = slot {
-                if number.parse::<u64>().map_err(|_| BatchError::Stale)? > self.number {
-                    return Err(BatchError::Stale);
-                }
-            }
+        if self.latest_number()? != self.number {
+            return Err(BatchError::Stale);
         }
         self.next()
     }
