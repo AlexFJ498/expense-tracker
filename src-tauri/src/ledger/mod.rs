@@ -3,6 +3,7 @@ pub mod custody;
 pub mod preview;
 pub mod recovery;
 pub mod store;
+pub mod reconciliation;
 
 pub use crate::models::MovementKind;
 use chrono::NaiveDate;
