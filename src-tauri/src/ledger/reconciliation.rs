@@ -90,6 +90,14 @@ pub fn reconcile(
     })
 }
 
+/// Validate the same identities and calendar closes used by reconciliation.
+pub(super) fn validate_snapshot(snapshot: Snapshot<'_>) -> Result<(), ReconcileError> {
+    if snapshot.account.0.is_nil() {
+        return Err(ReconcileError::Account);
+    }
+    summarize(snapshot).map(|_| ())
+}
+
 fn summarize(snapshot: Snapshot<'_>) -> Result<(Summary, Index<'_>), ReconcileError> {
     let mut index = Index::new();
     let mut months = BTreeMap::<_, Period>::new();

@@ -100,13 +100,21 @@ impl Generation {
             return Err(BatchError::Review);
         }
         let history = ledger.movements(account)?;
+        let opening = ledger.opening_cents(account)?;
         // Stored references have no trusted provider namespace.
         let findings = preview(&inputs(&history), &inputs(&rows));
         let base = Version {
             slot: self.clone(),
             hash: fingerprint(&self.path())?,
         };
-        Ok(Plan { base, account, rows, history, findings })
+        Ok(Plan {
+            base,
+            account,
+            opening,
+            rows,
+            history,
+            findings,
+        })
     }
 }
 
@@ -151,6 +159,7 @@ pub enum Choice {
 pub struct Plan {
     base: Version,
     account: AccountId,
+    opening: Option<i64>,
     rows: Vec<Movement>,
     history: Vec<Movement>,
     findings: Vec<Finding>,
@@ -194,10 +203,24 @@ impl Plan {
         expected.extend_from_slice(&accepted);
         let actual = ledger.movements(self.account)?;
         let account = self.account;
+        let actual_opening = ledger.opening_cents(account)?;
+        if actual_opening != self.opening {
+            return Err(BatchError::Mismatch);
+        }
+        // Legacy images have no absolute opening: compare relative flows only.
         let report = reconcile(
-            Snapshot { account, opening_cents: 0, rows: &expected },
-            Snapshot { account, opening_cents: 0, rows: &actual },
-        ).map_err(|_| BatchError::Mismatch)?;
+            Snapshot {
+                account,
+                opening_cents: self.opening.unwrap_or(0),
+                rows: &expected,
+            },
+            Snapshot {
+                account,
+                opening_cents: actual_opening.unwrap_or(0),
+                rows: &actual,
+            },
+        )
+        .map_err(|_| BatchError::Mismatch)?;
         if !report.matches() {
             return Err(BatchError::Mismatch);
         }

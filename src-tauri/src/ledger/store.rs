@@ -193,7 +193,11 @@ impl Store {
     }
 
     pub fn movements(&self, account_id: AccountId) -> Result<Vec<Movement>> {
-        let mut query = self.db.prepare(
+        Self::movements_in(&self.db, account_id)
+    }
+
+    fn movements_in(db: &Connection, account_id: AccountId) -> Result<Vec<Movement>> {
+        let mut query = db.prepare(
             "SELECT id, source_reference, booked_on, kind, cents, raw_description,
              category, necessary FROM movements WHERE account_id = ? ORDER BY booked_on, id",
         )?;
