@@ -1,5 +1,6 @@
 //! Bounded encrypted images for synthetic ledgers. No file-backed SQLite handles.
 pub mod batches;
+use batches::Record;
 use super::{
     initialize, temporary_sibling, Account, AccountId, Movement, Result, Store, StoreError, Totals,
 };
@@ -15,13 +16,14 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1; // Encrypted container, independent of SQLite user_version.
+const IMPORT_VERSION: u8 = 2;
 const SCHEMA_V2: i32 = 2;
 const BY_REFERENCE: &str = "CREATE INDEX by_source_reference \
     ON movements(account_id, source_reference) WHERE source_reference IS NOT NULL";
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 const HEADER: usize = 1 + NONCE_LEN;
 const TAG: usize = 16;
-const MAX_FILE: usize = HEADER + MAX_IMAGE + TAG;
+const MAX_FILE: usize = HEADER + Record::LEN + MAX_IMAGE + TAG;
 
 pub type ImageKey = Zeroizing<[u8; 32]>;
 
@@ -48,14 +50,14 @@ impl Protection {
         })
     }
 
-    fn context(&self) -> Aad<Vec<u8>> {
+    fn context(&self, version: u8) -> Aad<Vec<u8>> {
         let mut data = b"expense-tracker/ledger-image".to_vec();
-        data.push(VERSION);
+        data.push(version);
         data.extend_from_slice(self.id.as_bytes());
         Aad::from(data)
     }
 
-    fn load(&self, path: &Path) -> Result<Store> {
+    fn load(&self, path: &Path) -> Result<(Store, Option<Record>)> {
         let mut file = File::open(path).map_err(|_| StoreError::Invalid)?;
         let meta = file.metadata().map_err(|_| StoreError::Invalid)?;
         if !meta.is_file() || meta.len() > MAX_FILE as u64 || meta.len() <= (HEADER + TAG) as u64 {
@@ -63,18 +65,30 @@ impl Protection {
         }
         let mut bytes = Zeroizing::new(vec![0; meta.len() as usize]);
         file.read_exact(&mut bytes).map_err(|_| StoreError::Invalid)?;
-        if bytes[0] != VERSION || file.read(&mut [0]).map_err(|_| StoreError::Invalid)? != 0 {
+        let version = bytes[0];
+        if !matches!(version, VERSION | IMPORT_VERSION)
+            || file.read(&mut [0]).map_err(|_| StoreError::Invalid)? != 0
+        {
             return Err(StoreError::Invalid);
         }
         let nonce = Nonce::try_assume_unique_for_key(&bytes[1..HEADER])
             .map_err(|_| StoreError::Invalid)?;
-        let image = self
+        let payload = self
             .cipher
-            .open_in_place(nonce, self.context(), &mut bytes[HEADER..])
+            .open_in_place(nonce, self.context(version), &mut bytes[HEADER..])
             .map_err(|_| StoreError::Invalid)?;
+        let mut image = &payload[..];
+        let record = if version == IMPORT_VERSION {
+            Some(Record::decode(&mut image)?)
+        } else {
+            None
+        };
+        if image.is_empty() || image.len() > MAX_IMAGE {
+            return Err(StoreError::Invalid);
+        }
         let mut db = Connection::open_in_memory()?;
         configure(&db)?;
-        db.deserialize_read_exact(MAIN_DB, &image[..], image.len(), false)?;
+        db.deserialize_read_exact(MAIN_DB, image, image.len(), false)?;
         configure(&db)?;
         let copy = Store { db };
         match super::schema_version(&copy.db)? {
@@ -87,7 +101,7 @@ impl Protection {
             Totals::for_account(account.id, &copy.movements(account.id)?)
                 .map_err(|_| StoreError::Invalid)?;
         }
-        Ok(copy)
+        Ok((copy, record))
     }
 }
 
@@ -105,9 +119,13 @@ impl ImageLedger {
 
     /// The caller must supply the trusted identity separately from the file.
     pub fn open(path: &Path, id: Uuid, key: ImageKey) -> Result<Self> {
+        Ok(Self::open_with_record(path, id, key)?.0)
+    }
+
+    fn open_with_record(path: &Path, id: Uuid, key: ImageKey) -> Result<(Self, Option<Record>)> {
         let protection = Protection::new(id, key)?;
-        let store = protection.load(path)?;
-        Ok(Self { store, protection })
+        let (store, record) = protection.load(path)?;
+        Ok((Self { store, protection }, record))
     }
 
     pub fn insert(&mut self, accounts: &[Account], rows: &[Movement]) -> Result<()> {
@@ -137,7 +155,7 @@ impl ImageLedger {
             return Err(StoreError::Unsupported);
         }
         image.save(backup)?;
-        let baseline = image.protection.load(backup)?;
+        let (baseline, _) = image.protection.load(backup)?;
         migrate(&mut image.store.db)?;
         image.compare_rows(&baseline)?;
         image.save(destination)
@@ -151,7 +169,7 @@ impl ImageLedger {
         self.store.movements(id)
     }
 
-    fn stage(&mut self, path: &Path) -> Result<NamedTempFile> {
+    fn stage(&mut self, path: &Path, record: Option<&Record>) -> Result<NamedTempFile> {
         let db = &mut self.store.db;
         check_capacity(db)?;
         let data = db.serialize(MAIN_DB)?;
@@ -162,19 +180,26 @@ impl ImageLedger {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| StoreError::Create)?;
-        let mut body = Zeroizing::new(data.to_vec());
+        let mut body = Zeroizing::new(Vec::with_capacity(data.len() + Record::LEN));
+        let version = if let Some(record) = record {
+            record.encode(&mut body);
+            IMPORT_VERSION
+        } else {
+            VERSION
+        };
+        body.extend_from_slice(&data);
         drop(data);
         let tag = self
             .protection
             .cipher
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce),
-                self.protection.context(),
+                self.protection.context(version),
                 &mut body,
             )
             .map_err(|_| StoreError::Create)?;
         let mut file = temporary_sibling(path)?;
-        for part in [&[VERSION][..], &nonce, &body, tag.as_ref()] {
+        for part in [&[version][..], &nonce, &body, tag.as_ref()] {
             file.write_all(part).map_err(|_| StoreError::Create)?;
         }
         file.as_file().sync_all().map_err(|_| StoreError::Create)?;
@@ -183,16 +208,20 @@ impl ImageLedger {
 
     /// Primary and backup use the same format, always at fresh destinations.
     pub fn save(&mut self, destination: &Path) -> Result<()> {
-        let file = self.verified_stage(destination)?;
+        let file = self.verified_stage(destination, None)?;
         file.persist_noclobber(destination)
             .map_err(|_| StoreError::Create)?;
         Ok(())
     }
 
-    fn verified_stage(&mut self, destination: &Path) -> Result<NamedTempFile> {
-        let file = self.stage(destination)?;
-        let copy = self.protection.load(file.path())?;
-        if self.schema_version()? != super::schema_version(&copy.db)? {
+    fn verified_stage(
+        &mut self,
+        destination: &Path,
+        record: Option<&Record>,
+    ) -> Result<NamedTempFile> {
+        let file = self.stage(destination, record)?;
+        let (copy, stored) = self.protection.load(file.path())?;
+        if stored.as_ref() != record || self.schema_version()? != super::schema_version(&copy.db)? {
             return Err(StoreError::Invalid);
         }
         self.compare_rows(&copy)?;
