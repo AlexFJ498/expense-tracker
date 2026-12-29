@@ -1,5 +1,6 @@
 //! Isolated EUR ledger. Booking amounts are unsigned in meaning; kind determines sign.
 pub mod custody;
+pub mod interchange;
 pub mod preview;
 pub mod recovery;
 pub mod store;
