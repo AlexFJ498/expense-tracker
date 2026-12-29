@@ -1,4 +1,6 @@
 //! Text-only XLSX v1 for trusted synthetic EUR snapshots, not arbitrary bank files.
+pub mod publication;
+
 use super::store::images::{ImageKey, ImageLedger};
 use super::{Account, AccountId, EuroCents, Movement, MovementId, MovementKind};
 use calamine::{Data, Reader, Xlsx};
