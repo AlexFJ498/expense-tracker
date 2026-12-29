@@ -28,3 +28,13 @@
   dates and signed totals. Show incomplete coverage without future points.
 - Test keyboard-accessible daily values, privacy, month changes, category filters
   and the three highlighted IDs separately. Run npm test and npm run build.
+
+## S3: display preferences
+- Only the isolated preview reads and writes `expense-tracker:summary-demo:display:v1`.
+  Validate each field; use in-memory state when storage is unavailable.
+- Default to dark, compact and 100%. Offer light or system, comfortable rows
+  and independent 50–200% zoom in ten-point steps. Keep OS theme changes live.
+- Label the settings trigger in the folded sidebar. Escape returns focus.
+  Support Ctrl/Cmd +/- and 0 outside text entry; reflow at high zoom.
+- Test settings, shortcuts, privacy and storage failures with npm test -- src/preview.
+  Run npm test and npm run build. Leave the production entry unchanged.
