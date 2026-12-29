@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { formatEuro } from "../lib/utils";
 import data from "./summary.json";
+import { DisplayTrigger, PreviewDisplay } from "./Display";
 
 type Month = typeof data.months[number];
 const labels: Record<string, string> = {
@@ -55,7 +56,7 @@ function Spending({ month, prior }: { month: Month; prior?: Month }) {
             <stop stopColor="currentColor" stopOpacity=".36" /><stop offset="1" stopColor="currentColor" stopOpacity=".02" />
           </linearGradient></defs>
           <polygon fill="url(#wash)" points={`0,100 ${points(month)} ${last},100`} />
-          {prior && <polyline strokeDasharray="5 4" stroke="#adbfba" points={points(prior)} />}
+          {prior && <polyline strokeDasharray="5 4" stroke="var(--muted)" points={points(prior)} />}
           <polyline stroke="currentColor" strokeWidth="3" points={points(month)} />
         </svg>
         {!month.complete && <span className="uncovered" style={{ left: last + "%" }}>Sin datos</span>}
@@ -82,7 +83,7 @@ export default function MonthlyReview() {
   const change = (by: number) => { select(index + by); if (!all) setFilter(""); };
   const title = all ? "Movimientos" : featured ? "Tres visitas adicionales" : labels[filter] || "Últimos movimientos";
   const maximum = Math.max(1, ...month.categories.map(item => Math.abs(item.delta ?? item.cents)));
-  return <div className={collapsed ? "shell folded" : "shell"}>
+  return <PreviewDisplay><div className={collapsed ? "shell folded" : "shell"}>
     <aside>
       <div className="brand">
         <svg viewBox="0 0 32 40" aria-hidden="true"><path fill="#90efd2" d="M1 13 25 0v12L8 22v13H1Z" />
@@ -94,6 +95,7 @@ export default function MonthlyReview() {
           {mode ? <ArrowLeftRight /> : <Home />}<span>{label}</span>
         </button>)}</nav>
       <small>Demo<span> · Datos ficticios</span></small>
+      <DisplayTrigger />
       <button className="collapse" aria-label={collapsed ? "Expandir menú" : "Contraer menú"} onClick={() => collapse(!collapsed)}>
         {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}<span>Contraer menú</span>
       </button>
@@ -155,5 +157,5 @@ export default function MonthlyReview() {
         </table>
       </section>
     </main>
-  </div>;
+  </div></PreviewDisplay>;
 }
