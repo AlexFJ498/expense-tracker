@@ -20,3 +20,11 @@
   Regenerate only with cargo test --offline regenerate_summary_fixture -- --ignored.
   Ordinary tests verify parity without writing. Run npm test and npm run build.
 - The separate UI slice consumes src/preview/summary.json without recalculating money.
+
+## S2: offline monthly preview
+- Serve only /summary-preview.html in development. Mount the Spanish preview
+  under src/preview directly, without app bootstrap, preferences, IPC or live files.
+- Use the approved compact dark reference. Respect the fixture's selected month,
+  dates and signed totals. Show incomplete coverage without future points.
+- Test keyboard-accessible daily values, privacy, month changes, category filters
+  and the three highlighted IDs separately. Run npm test and npm run build.
