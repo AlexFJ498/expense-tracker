@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight, ArrowRight, BarChart3, BusFront, ChevronLeft, ChevronRight, Eye,
   EyeOff, Home, PanelLeftClose, PanelLeftOpen, ShoppingCart, Table2, Tag, Utensils, Wallet, X,
@@ -67,21 +67,77 @@ function Spending({ month, prior }: { month: Month; prior?: Month }) {
   </section>;
 }
 
+type Filters = { merchant: string; category: string };
+const emptyFilters = { merchant: "", category: "" };
+const normalize = (text: string) => text.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+function MovementSearch({ filters, categories, total, count, update }: {
+  filters: Filters;
+  categories: string[];
+  total: number;
+  count: number;
+  update: (next: Filters) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return <div className="movement-search">
+    <input type="search" ref={input} aria-label="Buscar comercio" placeholder="Buscar comercio"
+      value={filters.merchant} onChange={event => update({ ...filters, merchant: event.target.value })} />
+    {categories.length > 1 && <select aria-label="Categoría" value={filters.category}
+      onChange={event => update({ ...filters, category: event.target.value })}>
+      <option value="">Todas las categorías</option>
+      {categories.map(code => <option key={code} value={code}>{labels[code]}</option>)}
+    </select>}
+    <button className="link" disabled={!filters.merchant && !filters.category}
+      onClick={() => { update(emptyFilters); input.current?.focus(); }}>
+      <X />Limpiar filtros
+    </button>
+    <p role="status">{count} de {total} movimientos</p>
+  </div>;
+}
+
 export default function MonthlyReview() {
   const [index, select] = useState(data.months.findIndex(m => m.month === data.selected));
   const [hidden, hide] = useState(false);
   const [collapsed, collapse] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [all, showRegister] = useState(false);
+  const [drill, setDrill] = useState("");
+  const [searches, setSearches] = useState<Record<string, Filters>>({});
+  const scroll = useRef({ register: 0, summary: 0 });
+  const page = all ? "register" : "summary";
+  const navigate = (register: boolean) => {
+    scroll.current[page] = document.scrollingElement?.scrollTop ?? 0;
+    showRegister(register);
+  };
+  useEffect(() => {
+    if (document.scrollingElement) document.scrollingElement.scrollTop = scroll.current[page];
+  }, [page]);
+  const filter = all ? "all" : drill;
+  const filters = searches[filter] ?? emptyFilters;
   const month = data.months[index];
   const delta = month.delta;
-  const all = filter === "all";
   const featured = filter === "highlight";
   const category = month.categories.find(item => item.code === filter);
   const amount = (cents: number) => hidden ? "••••" : money(cents);
-  const rows = all ? month.rows : featured ? month.rows.filter(row => data.highlight.ids.includes(row.id))
+  const source = all ? month.rows : featured ? month.rows.filter(row => data.highlight.ids.includes(row.id))
     : category ? month.rows.filter(row => row.category === filter) : month.rows.slice(0, 5);
-  const change = (by: number) => { select(index + by); if (!all) setFilter(""); };
-  const title = all ? "Movimientos" : featured ? "Tres visitas adicionales" : labels[filter] || "Últimos movimientos";
+  const merchant = normalize(filters.merchant);
+  const rows = source.filter(row => (!filters.category || row.category === filters.category)
+    && (!merchant || normalize(row.merchant).includes(merchant)));
+  const change = (by: number) => {
+    select(index + by);
+    setDrill("");
+    setSearches({});
+    scroll.current = { register: 0, summary: 0 };
+  };
+  const title = featured ? "Tres visitas adicionales" : labels[filter] || "Últimos movimientos";
+  const showSourceAmount = (category || featured) && rows.length === source.length;
+  const toggleList = () => {
+    if (all || !drill) navigate(!all);
+    else {
+      setDrill("");
+      setSearches({ ...searches, [drill]: emptyFilters });
+    }
+  };
   const maximum = Math.max(1, ...month.categories.map(item => Math.abs(item.delta ?? item.cents)));
   return <PreviewDisplay><div className={collapsed ? "shell folded" : "shell"}>
     <aside>
@@ -91,7 +147,7 @@ export default function MonthlyReview() {
         <span>Expense<br />Tracker</span>
       </div>
       <nav>{[["Resumen", ""], ["Movimientos", "all"]].map(([label, mode]) =>
-        <button key={mode} aria-label={label} aria-current={all === !!mode ? "page" : undefined} onClick={() => setFilter(mode)}>
+        <button key={mode} aria-label={label} aria-current={all === !!mode ? "page" : undefined} onClick={() => navigate(!!mode)}>
           {mode ? <ArrowLeftRight /> : <Home />}<span>{label}</span>
         </button>)}</nav>
       <small>Demo<span> · Datos ficticios</span></small>
@@ -127,13 +183,13 @@ export default function MonthlyReview() {
             {month.categories.filter(item => item.delta !== 0).map(item => {
               const Icon = icons[item.code] ?? Tag;
               const n = item.delta ?? item.cents;
-              return <button key={item.code} aria-pressed={filter === item.code} onClick={() => setFilter(item.code)}>
+              return <button key={item.code} aria-pressed={filter === item.code} onClick={() => setDrill(item.code)}>
                 <Icon />{labels[item.code]}<span className="bar">
                   <i style={{ width: Math.abs(n) / maximum * 100 + "%", background: item.delta != null && n > 0 ? "var(--coral)" : "var(--mint)" }} />
                 </span><b>{item.delta != null && n > 0 ? "+" : ""}{short(n)}</b>
               </button>;
             })}
-            {month.month === data.highlight.month && <button className="highlight" onClick={() => setFilter("highlight")}>
+            {month.month === data.highlight.month && <button className="highlight" onClick={() => setDrill("highlight")}>
               Tres visitas adicionales suman {short(data.highlight.cents)}.
               <strong>Ver movimientos <ArrowRight /></strong>
             </button>}
@@ -142,11 +198,15 @@ export default function MonthlyReview() {
       </>}
       <section>
         <div className="line">
-          <h2 aria-live="polite">{title}{(category || featured) && " · " + amount(category?.cents ?? data.highlight.cents)}</h2>
-          <button className="link" onClick={() => setFilter(filter ? "" : "all")}>
-            {filter ? <>{all ? "Resumen" : "Quitar filtro"} <X /></> : <>Ver todos <ArrowRight /></>}
+          {!all && <h2 aria-live="polite">{title}{showSourceAmount && " · " + amount(category?.cents ?? data.highlight.cents)}</h2>}
+          <button className="link" onClick={toggleList}>
+            {filter ? <>{all ? "Volver al resumen" : "Quitar filtro"} <X /></> : <>Ver todos <ArrowRight /></>}
           </button>
         </div>
+        {filter && <MovementSearch filters={filters} categories={[...new Set(source.map(row => row.category))]}
+          total={source.length} count={rows.length}
+          update={next => setSearches({ ...searches, [filter]: next })} />}
+        {!rows.length && <p className="no-matches">Sin resultados. Prueba otro comercio o limpia los filtros.</p>}
         <table aria-label="Movimientos">
           <thead><tr><th>Fecha</th><th>Comercio</th><th>Categoría</th><th>Importe</th></tr></thead>
           <tbody>{rows.map(row => {

@@ -154,3 +154,26 @@ tbody tr:hover { background: light-dark(#e9f2f1, #111f25); }
   main > section { overflow-x: auto; }
   main > section table { overflow-wrap: normal; }
 }
+
+.movement-search {
+  display: flex;
+  gap: .65rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: .75rem 0;
+}
+.movement-search :is(input, select) {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--rule);
+  border-radius: .4rem;
+  padding: .55rem .75rem;
+}
+.movement-search input { flex: 1 1 15rem; max-width: min(100%, 24rem); }
+.movement-search input::placeholder { color: var(--muted); }
+.movement-search :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.movement-search p { margin-left: auto; }
+.no-matches { padding-block: 1rem; }
